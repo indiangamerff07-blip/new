@@ -1,0 +1,2033 @@
+<!DOCTYPE html>
+<!--
+  GATE.AI – CCTV Gate Attendance System
+  ======================================
+  100% browser-based face recognition. No server required.
+  Deploy on Vercel as a static file (index.html in root).
+
+  Stack:
+    • face-api.js  – TensorFlow.js face detection + recognition
+    • IndexedDB    – local persistent storage
+    • SheetJS      – client-side Excel export
+    • Vanilla JS   – no framework dependencies
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GATE.AI · CCTV Attendance System</title>
+
+<!-- Face recognition engine -->
+<script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+<!-- Excel export -->
+<script src="https://cdn.sheetjs.com/xlsx-0.20.2/package/dist/xlsx.full.min.js"></script>
+<!-- Fonts -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@300;400;500;600&family=Syne:wght@400;600;700;800&display=swap" rel="stylesheet">
+
+<style>
+/* ─── DESIGN TOKENS ─────────────────────────────────────────── */
+:root {
+  --bg:         #050c1a;
+  --bg-s:       #0b1628;
+  --bg-e:       #121f38;
+  --bg-ov:      #192c4d;
+  --border:     rgba(40,90,160,.28);
+  --border-g:   rgba(0,230,118,.25);
+  --accent:     #00e676;
+  --accent-d:   #00b050;
+  --danger:     #ff3d3d;
+  --warning:    #ffab40;
+  --info:       #40c4ff;
+  --text:       #d8e6f8;
+  --text-2:     #6d88b5;
+  --text-3:     #35527a;
+  --mono:       'IBM Plex Mono', monospace;
+  --disp:       'Syne', sans-serif;
+  --r:          10px;
+  --r-sm:       6px;
+  --shadow:     0 4px 24px rgba(0,0,0,.5);
+  --glow:       0 0 18px rgba(0,230,118,.18);
+}
+
+/* ─── RESET ─────────────────────────────────────────────────── */
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--mono);font-size:14px;line-height:1.5;overflow-x:hidden}
+button{cursor:pointer;border:none;font-family:inherit}
+input,select,textarea{font-family:inherit;font-size:inherit}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:var(--bg-s)}
+::-webkit-scrollbar-thumb{background:var(--bg-ov);border-radius:99px}
+
+/* ─── LOADING SCREEN ─────────────────────────────────────────── */
+#loading{
+  position:fixed;inset:0;z-index:9999;
+  background:var(--bg);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;
+  transition:opacity .5s ease;
+}
+#loading.hidden{opacity:0;pointer-events:none}
+.ld-logo{font-family:var(--disp);font-size:52px;font-weight:800;letter-spacing:-2px;color:var(--accent);text-shadow:var(--glow)}
+.ld-sub{color:var(--text-2);font-size:12px;letter-spacing:4px;text-transform:uppercase}
+.ld-bar{width:280px;height:3px;background:var(--bg-e);border-radius:99px;overflow:hidden}
+.ld-fill{height:100%;background:var(--accent);border-radius:99px;width:0;transition:width .3s ease;box-shadow:0 0 10px var(--accent)}
+.ld-msg{color:var(--text-3);font-size:11px;height:16px}
+
+/* ─── APP SHELL ──────────────────────────────────────────────── */
+#app{display:flex;flex-direction:column;height:100vh;overflow:hidden}
+
+/* ─── HEADER ─────────────────────────────────────────────────── */
+.app-header{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 24px;height:58px;
+  background:var(--bg-s);
+  border-bottom:1px solid var(--border);
+  flex-shrink:0;
+  position:relative;z-index:10;
+}
+.header-brand{display:flex;align-items:center;gap:14px}
+.brand-hex{font-size:22px;color:var(--accent);line-height:1;filter:drop-shadow(0 0 6px var(--accent))}
+.brand-title{font-family:var(--disp);font-size:22px;font-weight:800;letter-spacing:-1px;color:var(--text);line-height:1}
+.brand-sub{font-size:10px;color:var(--text-3);letter-spacing:3px;text-transform:uppercase;line-height:1}
+.header-right{display:flex;align-items:center;gap:20px}
+.engine-badge{
+  display:flex;align-items:center;gap:8px;
+  padding:5px 12px;border-radius:99px;
+  background:var(--bg-e);border:1px solid var(--border);
+  font-size:11px;color:var(--text-2);
+}
+.status-dot{width:8px;height:8px;border-radius:50%;background:var(--text-3);flex-shrink:0;transition:all .4s}
+.status-dot.ready{background:var(--accent);box-shadow:0 0 8px var(--accent);animation:pulse-dot 2s infinite}
+.status-dot.error{background:var(--danger);box-shadow:0 0 8px var(--danger)}
+.status-dot.busy{background:var(--warning)}
+@keyframes pulse-dot{0%,100%{opacity:1}50%{opacity:.4}}
+
+/* ─── NAV TABS ───────────────────────────────────────────────── */
+.app-nav{
+  display:flex;align-items:center;
+  padding:0 16px;
+  background:var(--bg-s);
+  border-bottom:1px solid var(--border);
+  flex-shrink:0;gap:4px;
+}
+.nav-tab{
+  padding:10px 18px;
+  font-size:12px;font-weight:500;letter-spacing:.5px;text-transform:uppercase;
+  color:var(--text-3);
+  border:none;background:transparent;
+  border-bottom:2px solid transparent;
+  margin-bottom:-1px;
+  transition:all .2s;
+}
+.nav-tab:hover{color:var(--text-2)}
+.nav-tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+
+/* ─── MAIN CONTENT ───────────────────────────────────────────── */
+.app-main{flex:1;overflow-y:auto;overflow-x:hidden}
+.page{display:none;padding:24px;max-width:1600px;margin:0 auto;animation:fade-in .2s ease}
+.page.active{display:block}
+@keyframes fade-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+/* ─── GRID UTILS ─────────────────────────────────────────────── */
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.grid-3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px}
+.col-span-2{grid-column:span 2}
+@media(max-width:900px){.grid-2,.grid-3{grid-template-columns:1fr}.col-span-2{grid-column:span 1}}
+
+/* ─── CARDS ──────────────────────────────────────────────────── */
+.card{
+  background:var(--bg-s);
+  border:1px solid var(--border);
+  border-radius:var(--r);
+  padding:20px;
+}
+.card-title{
+  font-family:var(--disp);font-size:13px;font-weight:700;
+  color:var(--text-2);letter-spacing:2px;text-transform:uppercase;
+  margin-bottom:16px;display:flex;align-items:center;gap:8px;
+}
+.card-title span{font-size:16px}
+
+/* ─── STAT TILES ─────────────────────────────────────────────── */
+.stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:20px}
+@media(max-width:900px){.stat-grid{grid-template-columns:repeat(2,1fr)}}
+.stat-tile{
+  background:var(--bg-s);border:1px solid var(--border);border-radius:var(--r);
+  padding:16px 18px;display:flex;flex-direction:column;gap:6px;
+}
+.stat-label{font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--text-3)}
+.stat-value{font-family:var(--disp);font-size:30px;font-weight:800;color:var(--text);line-height:1}
+.stat-value.green{color:var(--accent)}
+.stat-value.red{color:var(--danger)}
+.stat-value.amber{color:var(--warning)}
+
+/* ─── BUTTONS ────────────────────────────────────────────────── */
+.btn{
+  display:inline-flex;align-items:center;gap:7px;
+  padding:9px 18px;border-radius:var(--r-sm);
+  font-size:12px;font-weight:500;letter-spacing:.5px;
+  transition:all .2s;
+}
+.btn-primary{background:var(--accent);color:#050c1a;font-weight:700}
+.btn-primary:hover{background:#20ffaa;box-shadow:var(--glow)}
+.btn-danger{background:rgba(255,61,61,.12);color:var(--danger);border:1px solid rgba(255,61,61,.3)}
+.btn-danger:hover{background:rgba(255,61,61,.22)}
+.btn-ghost{background:var(--bg-e);color:var(--text-2);border:1px solid var(--border)}
+.btn-ghost:hover{border-color:var(--accent);color:var(--accent)}
+.btn-sm{padding:6px 12px;font-size:11px}
+.btn:disabled{opacity:.35;pointer-events:none}
+
+/* ─── FORM ELEMENTS ──────────────────────────────────────────── */
+.form-group{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
+.form-label{font-size:11px;letter-spacing:1.5px;text-transform:uppercase;color:var(--text-3)}
+.form-label span{color:var(--danger)}
+.form-input,.form-select{
+  background:var(--bg-e);border:1px solid var(--border);border-radius:var(--r-sm);
+  color:var(--text);padding:9px 12px;width:100%;outline:none;
+  transition:border-color .2s;
+}
+.form-input:focus,.form-select:focus{border-color:var(--accent);box-shadow:0 0 0 2px rgba(0,230,118,.08)}
+.form-select option{background:var(--bg-e)}
+.form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+
+/* ─── GATE MONITOR PAGE ──────────────────────────────────────── */
+.gate-layout{display:grid;grid-template-columns:1fr 320px;gap:20px;height:calc(100vh - 160px)}
+@media(max-width:1100px){.gate-layout{grid-template-columns:1fr;height:auto}}
+.gate-video-wrap{
+  position:relative;background:var(--bg-s);border:1px solid var(--border);
+  border-radius:var(--r);overflow:hidden;
+  display:flex;align-items:center;justify-content:center;
+  min-height:360px;
+}
+.gate-video-wrap video,.gate-video-wrap canvas.overlay{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
+}
+canvas.overlay{pointer-events:none}
+.gate-placeholder{
+  display:flex;flex-direction:column;align-items:center;gap:12px;
+  color:var(--text-3);font-size:13px;text-align:center;
+}
+.gate-placeholder .ico{font-size:48px;opacity:.4}
+.scanline{
+  position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,0,0,.06) 2px,rgba(0,0,0,.06) 4px);
+  z-index:5;
+}
+.rec-badge{
+  position:absolute;top:12px;left:12px;z-index:10;
+  display:flex;align-items:center;gap:6px;
+  background:rgba(5,12,26,.8);border:1px solid rgba(255,61,61,.4);
+  border-radius:99px;padding:4px 10px;font-size:11px;color:var(--danger);
+  backdrop-filter:blur(6px);
+}
+.rec-badge .rec-dot{width:7px;height:7px;border-radius:50%;background:var(--danger);animation:pulse-dot 1s infinite}
+
+.gate-controls{display:flex;flex-direction:column;gap:14px;overflow-y:auto}
+.events-feed{display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto}
+.event-row{
+  display:flex;align-items:center;gap:10px;
+  padding:8px 12px;border-radius:var(--r-sm);
+  background:var(--bg-e);border:1px solid var(--border);
+  font-size:11px;animation:slide-in .3s ease;
+}
+@keyframes slide-in{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}
+.event-badge{
+  padding:2px 8px;border-radius:4px;font-weight:600;font-size:10px;letter-spacing:.5px;flex-shrink:0;
+}
+.event-badge.IN{background:rgba(0,230,118,.12);color:var(--accent);border:1px solid rgba(0,230,118,.25)}
+.event-badge.OUT{background:rgba(255,61,61,.1);color:var(--danger);border:1px solid rgba(255,61,61,.2)}
+.event-name{font-weight:500;color:var(--text);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.event-time{color:var(--text-3);flex-shrink:0;font-size:10px}
+
+.presence-chip{
+  display:inline-flex;align-items:center;gap:7px;
+  padding:5px 10px;border-radius:var(--r-sm);
+  background:rgba(0,230,118,.06);border:1px solid rgba(0,230,118,.18);
+  font-size:11px;color:var(--text);margin:3px 3px 3px 0;
+}
+.presence-chip .dot{width:6px;height:6px;border-radius:50%;background:var(--accent)}
+
+/* ─── RANGE SLIDER ───────────────────────────────────────────── */
+input[type=range]{
+  width:100%;accent-color:var(--accent);cursor:pointer;
+  background:transparent;-webkit-appearance:none;appearance:none;height:20px;
+}
+input[type=range]::-webkit-slider-runnable-track{
+  height:4px;background:var(--bg-e);border-radius:99px;
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:16px;height:16px;border-radius:50%;
+  background:var(--accent);margin-top:-6px;box-shadow:0 0 8px rgba(0,230,118,.5);
+}
+
+/* ─── REGISTER PAGE ──────────────────────────────────────────── */
+.angle-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;margin-bottom:16px}
+.angle-card{
+  background:var(--bg-e);border:1px solid var(--border);border-radius:var(--r-sm);
+  padding:12px;text-align:center;cursor:pointer;transition:all .2s;position:relative;
+}
+.angle-card:hover{border-color:var(--accent)}
+.angle-card.captured{border-color:var(--accent);background:rgba(0,230,118,.06)}
+.angle-card.captured::after{
+  content:'✓';position:absolute;top:6px;right:8px;
+  color:var(--accent);font-weight:700;font-size:14px;
+}
+.angle-icon{font-size:28px;margin-bottom:6px}
+.angle-label{font-size:11px;color:var(--text-2)}
+.angle-status{font-size:10px;color:var(--text-3);margin-top:4px}
+.reg-video-wrap{
+  position:relative;background:var(--bg-s);border:1px solid var(--border);
+  border-radius:var(--r);overflow:hidden;aspect-ratio:4/3;
+  display:flex;align-items:center;justify-content:center;
+}
+.reg-video-wrap video,.reg-video-wrap canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.reg-overlay{
+  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  flex-direction:column;gap:10px;background:rgba(5,12,26,.7);
+  color:var(--text-2);font-size:13px;z-index:5;
+}
+.face-guide{
+  width:140px;height:180px;border:2px dashed rgba(0,230,118,.5);border-radius:50%;
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;
+  animation:guide-pulse 2s ease-in-out infinite;
+}
+@keyframes guide-pulse{0%,100%{border-color:rgba(0,230,118,.3)}50%{border-color:rgba(0,230,118,.8)}}
+
+/* ─── TABLES ─────────────────────────────────────────────────── */
+.table-wrap{overflow-x:auto;border-radius:var(--r-sm);border:1px solid var(--border)}
+table{width:100%;border-collapse:collapse;font-size:12px}
+thead th{
+  padding:10px 14px;text-align:left;
+  background:var(--bg-e);color:var(--text-3);font-weight:500;
+  letter-spacing:1px;text-transform:uppercase;font-size:10px;
+  border-bottom:1px solid var(--border);white-space:nowrap;
+}
+tbody td{
+  padding:10px 14px;border-bottom:1px solid rgba(40,90,160,.12);color:var(--text);
+  vertical-align:middle;
+}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover td{background:var(--bg-e)}
+.badge-in{color:var(--accent);font-weight:600}
+.badge-out{color:var(--danger);font-weight:600}
+.no-data{text-align:center;color:var(--text-3);padding:40px!important;font-style:italic}
+
+/* ─── ALERTS / TOASTS ────────────────────────────────────────── */
+#toast-container{position:fixed;top:20px;right:20px;z-index:9000;display:flex;flex-direction:column;gap:8px}
+.toast{
+  padding:12px 18px;border-radius:var(--r-sm);font-size:12px;
+  min-width:240px;max-width:340px;
+  display:flex;align-items:center;gap:10px;
+  border:1px solid;backdrop-filter:blur(10px);
+  animation:toast-in .3s ease;
+  box-shadow:var(--shadow);
+}
+@keyframes toast-in{from{opacity:0;transform:translateX(20px)}to{opacity:1;transform:none}}
+.toast.success{background:rgba(0,230,118,.1);border-color:rgba(0,230,118,.3);color:var(--accent)}
+.toast.error{background:rgba(255,61,61,.1);border-color:rgba(255,61,61,.3);color:var(--danger)}
+.toast.info{background:rgba(64,196,255,.1);border-color:rgba(64,196,255,.3);color:var(--info)}
+.toast.warning{background:rgba(255,171,64,.1);border-color:rgba(255,171,64,.3);color:var(--warning)}
+
+/* ─── MISC ───────────────────────────────────────────────────── */
+.section-title{
+  font-family:var(--disp);font-size:22px;font-weight:700;
+  color:var(--text);margin-bottom:4px;letter-spacing:-0.5px;
+}
+.section-sub{color:var(--text-3);font-size:12px;margin-bottom:20px;line-height:1.5}
+.divider{border:none;border-top:1px solid var(--border);margin:20px 0}
+.flex{display:flex}.flex-col{flex-direction:column}
+.gap-8{gap:8px}.gap-12{gap:12px}.gap-16{gap:16px}
+.items-center{align-items:center}.justify-between{justify-content:space-between}
+.mb-4{margin-bottom:4px}.mb-8{margin-bottom:8px}.mb-12{margin-bottom:12px}.mb-16{margin-bottom:16px}.mb-20{margin-bottom:20px}
+.text-accent{color:var(--accent)}.text-danger{color:var(--danger)}.text-muted{color:var(--text-2)}
+.text-xs{font-size:11px}.text-sm{font-size:12px}
+.font-display{font-family:var(--disp)}
+.tag{
+  display:inline-block;padding:2px 8px;border-radius:4px;font-size:10px;
+  background:var(--bg-e);border:1px solid var(--border);color:var(--text-2);
+  letter-spacing:.5px;text-transform:uppercase;
+}
+.photo-thumb{width:36px;height:36px;border-radius:50%;object-fit:cover;border:2px solid var(--border);background:var(--bg-e)}
+.no-photo{
+  width:36px;height:36px;border-radius:50%;border:2px solid var(--border);
+  background:var(--bg-e);display:inline-flex;align-items:center;justify-content:center;
+  color:var(--text-3);font-size:14px;
+}
+.settings-section{margin-bottom:28px}
+.settings-section h3{font-family:var(--disp);font-size:15px;font-weight:700;color:var(--text);margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid var(--border)}
+.settings-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid rgba(40,90,160,.1);font-size:12px}
+.settings-row .key{color:var(--text-2)}.settings-row .val{color:var(--text);font-weight:500}
+.info-box{background:var(--bg-e);border:1px solid var(--border);border-radius:var(--r-sm);padding:14px 16px;font-size:12px;color:var(--text-2);line-height:1.8}
+.info-box strong{color:var(--text)}
+
+/* ─── LOADING BAR ────────────────────────────────────────────── */
+.progress-step{
+  display:flex;align-items:center;gap:10px;font-size:11px;color:var(--text-3);
+  padding:4px 0;
+}
+.progress-step.done{color:var(--accent)}
+.progress-step.active{color:var(--text)}
+.progress-step .ps-dot{width:8px;height:8px;border-radius:50%;background:var(--text-3);flex-shrink:0}
+.progress-step.done .ps-dot{background:var(--accent)}
+.progress-step.active .ps-dot{background:var(--warning);animation:pulse-dot 1s infinite}
+</style>
+</head>
+
+<body>
+
+<!-- ═══════════════════════════════════════════════════════════
+  LOADING SCREEN
+══════════════════════════════════════════════════════════════ -->
+<div id="loading">
+  <div style="text-align:center">
+    <div class="ld-logo">GATE·AI</div>
+    <div class="ld-sub">CCTV Attendance System</div>
+  </div>
+  <div style="width:280px">
+    <div class="ld-bar"><div class="ld-fill" id="ld-fill"></div></div>
+    <div class="ld-msg" id="ld-msg" style="margin-top:8px;text-align:center"></div>
+  </div>
+  <div id="ld-steps" style="width:280px;display:flex;flex-direction:column;gap:4px"></div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════
+  APP SHELL
+══════════════════════════════════════════════════════════════ -->
+<div id="app" style="display:none">
+
+<!-- Header -->
+<header class="app-header">
+  <div class="header-brand">
+    <span class="brand-hex">⬡</span>
+    <div>
+      <div class="brand-title">GATE·AI</div>
+      <div class="brand-sub">CCTV Attendance System</div>
+    </div>
+  </div>
+  <div class="header-right">
+    <div class="engine-badge">
+      <div class="status-dot" id="engine-dot"></div>
+      <span id="engine-text">Initializing…</span>
+    </div>
+    <div class="engine-badge" id="reg-count-badge">
+      <span>👤</span><span id="reg-count">0</span> registered
+    </div>
+  </div>
+</header>
+
+<!-- Nav -->
+<nav class="app-nav">
+  <button class="nav-tab active" data-page="gate">🚪 Gate Monitor</button>
+  <button class="nav-tab" data-page="register">➕ Register</button>
+  <button class="nav-tab" data-page="database">👥 Database</button>
+  <button class="nav-tab" data-page="logs">📋 In/Out Logs</button>
+  <button class="nav-tab" data-page="settings">⚙️ Settings</button>
+</nav>
+
+<!-- ═══ PAGES ════════════════════════════════════════════════ -->
+<main class="app-main">
+
+<!-- ── GATE MONITOR ──────────────────────────────────────── -->
+<div class="page active" id="page-gate">
+  <div class="gate-layout">
+
+    <!-- Left: video -->
+    <div style="display:flex;flex-direction:column;gap:14px">
+      <div class="gate-video-wrap" id="gate-video-wrap">
+        <div class="gate-placeholder" id="gate-placeholder">
+          <div class="ico">📹</div>
+          <div>Start the monitor to begin tracking</div>
+          <div style="font-size:11px;color:var(--text-3);max-width:240px">Position camera so the gate lane is clearly visible. Adjust the line position to match where people cross.</div>
+        </div>
+        <video id="gate-video" autoplay muted playsinline style="display:none"></video>
+        <canvas id="gate-canvas" class="overlay" style="display:none"></canvas>
+        <div class="scanline"></div>
+        <div class="rec-badge" id="rec-badge" style="display:none">
+          <div class="rec-dot"></div> LIVE
+        </div>
+      </div>
+
+      <!-- Controls row -->
+      <div class="card">
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px">
+          <div class="form-group" style="margin:0">
+            <label class="form-label">Camera Source</label>
+            <select class="form-select" id="cam-source-sel">
+              <option value="0">Default Camera (0)</option>
+              <option value="1">Camera 1</option>
+              <option value="2">Camera 2</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin:0">
+            <label class="form-label">Gate Line</label>
+            <select class="form-select" id="gate-orientation">
+              <option value="vertical">Vertical (Left/Right)</option>
+              <option value="horizontal">Horizontal (Top/Bottom)</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin:0">
+            <label class="form-label">Entry Direction</label>
+            <select class="form-select" id="gate-entry-dir">
+              <option value="left_to_right">Left → Right = IN</option>
+              <option value="right_to_left">Right → Left = IN</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:14px">
+          <label class="form-label" style="margin-bottom:6px;display:block">
+            Gate Line Position: <span id="line-ratio-val" style="color:var(--accent)">50%</span>
+          </label>
+          <input type="range" id="line-ratio" min="20" max="80" value="50">
+        </div>
+        <div style="display:flex;gap:10px;margin-top:16px">
+          <button class="btn btn-primary" id="start-gate-btn">▶ Start Monitor</button>
+          <button class="btn btn-ghost" id="stop-gate-btn" disabled>⏹ Stop</button>
+          <button class="btn btn-ghost btn-sm" id="clear-events-btn" style="margin-left:auto">Clear Events</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: stats + events -->
+    <div class="gate-controls">
+      <!-- Live stats -->
+      <div class="card">
+        <div class="card-title"><span>📊</span> Live Stats</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div class="stat-tile" style="padding:12px">
+            <div class="stat-label">FPS</div>
+            <div class="stat-value" id="stat-fps" style="font-size:22px">—</div>
+          </div>
+          <div class="stat-tile" style="padding:12px">
+            <div class="stat-label">Tracks</div>
+            <div class="stat-value" id="stat-tracks" style="font-size:22px">—</div>
+          </div>
+          <div class="stat-tile" style="padding:12px">
+            <div class="stat-label">Inside</div>
+            <div class="stat-value green" id="stat-inside" style="font-size:22px">0</div>
+          </div>
+          <div class="stat-tile" style="padding:12px">
+            <div class="stat-label">Frames</div>
+            <div class="stat-value" id="stat-frames" style="font-size:22px">—</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Recent events -->
+      <div class="card" style="flex:1;min-height:0;display:flex;flex-direction:column">
+        <div class="card-title"><span>🔔</span> Recent Events</div>
+        <div class="events-feed" id="events-feed">
+          <div style="color:var(--text-3);font-size:11px;text-align:center;padding:20px 0">No events yet</div>
+        </div>
+      </div>
+
+      <!-- Currently inside -->
+      <div class="card">
+        <div class="card-title"><span>🏭</span> Inside Now</div>
+        <div id="inside-list">
+          <div style="color:var(--text-3);font-size:11px">No employees inside</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ── REGISTER EMPLOYEE ──────────────────────────────────── -->
+<div class="page" id="page-register">
+  <div class="section-title">Register Employee</div>
+  <div class="section-sub">Capture multiple angles for the best gate recognition accuracy. Front angle is required; more angles = better performance.</div>
+
+  <div class="grid-2">
+    <!-- Camera capture -->
+    <div>
+      <div class="card mb-12">
+        <div class="card-title"><span>🎯</span> Angle Capture</div>
+        <div class="angle-grid" id="angle-grid">
+          <!-- filled by JS -->
+        </div>
+        <div class="reg-video-wrap" id="reg-video-wrap">
+          <div class="reg-overlay" id="reg-overlay">
+            <span style="font-size:32px">📷</span>
+            <span>Click an angle to start capturing</span>
+          </div>
+          <video id="reg-video" autoplay muted playsinline style="display:none"></video>
+          <canvas id="reg-snapshot-canvas" style="display:none"></canvas>
+          <div class="face-guide" id="face-guide" style="display:none"></div>
+        </div>
+        <div style="display:flex;gap:10px;margin-top:14px">
+          <button class="btn btn-primary" id="capture-btn" disabled>📸 Capture This Angle</button>
+          <button class="btn btn-ghost" id="retake-btn" style="display:none">↩ Retake</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title"><span>📤</span> Or Upload Photo</div>
+        <p style="font-size:11px;color:var(--text-3);margin-bottom:12px">For quick registration, upload a clear front-facing photo.</p>
+        <input type="file" id="upload-photo" accept="image/*" style="display:none">
+        <button class="btn btn-ghost" onclick="document.getElementById('upload-photo').click()">📁 Choose Photo…</button>
+        <div id="upload-preview" style="margin-top:12px;display:none">
+          <img id="upload-img" style="max-width:200px;border-radius:var(--r-sm);border:1px solid var(--border)">
+        </div>
+      </div>
+    </div>
+
+    <!-- Form + register -->
+    <div>
+      <div class="card mb-12">
+        <div class="card-title"><span>📝</span> Employee Details</div>
+        <div class="form-group">
+          <label class="form-label">Full Name <span>*</span></label>
+          <input class="form-input" id="reg-name" placeholder="e.g. Priya Sharma">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label">Employee ID</label>
+            <input class="form-input" id="reg-empid" placeholder="EMP-001">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Department</label>
+            <input class="form-input" id="reg-dept" placeholder="Engineering">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Email</label>
+          <input class="form-input" id="reg-email" type="email" placeholder="priya@company.com">
+        </div>
+      </div>
+      <div class="card mb-12">
+        <div class="card-title"><span>✅</span> Capture Progress</div>
+        <div id="capture-progress">
+          <div style="color:var(--text-3);font-size:11px">No angles captured yet</div>
+        </div>
+        <div style="margin-top:12px;padding:10px;background:var(--bg-e);border-radius:var(--r-sm);font-size:11px;color:var(--text-3)">
+          <strong style="color:var(--text)">Tip:</strong> Capture at least 3 angles including front for reliable recognition. Each angle adds ~2MB to storage.
+        </div>
+      </div>
+      <button class="btn btn-primary" id="register-btn" style="width:100%;justify-content:center;padding:13px" disabled>
+        🎓 Register Employee
+      </button>
+      <div id="reg-result" style="margin-top:12px;display:none"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ── EMPLOYEE DATABASE ──────────────────────────────────── -->
+<div class="page" id="page-database">
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px">
+    <div>
+      <div class="section-title">Employee Database</div>
+      <div class="section-sub" style="margin:0">All registered personnel and their face encoding counts.</div>
+    </div>
+    <button class="btn btn-danger btn-sm" id="clear-all-btn">🗑 Clear All</button>
+  </div>
+  <div class="table-wrap">
+    <table id="persons-table">
+      <thead>
+        <tr>
+          <th></th>
+          <th>Name</th>
+          <th>Employee ID</th>
+          <th>Department</th>
+          <th>Email</th>
+          <th>Registered</th>
+          <th>Face Angles</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="persons-tbody">
+        <tr><td colspan="8" class="no-data">No employees registered yet</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- ── IN/OUT LOGS ────────────────────────────────────────── -->
+<div class="page" id="page-logs">
+  <div class="section-title">In/Out Logs</div>
+  <div class="section-sub">Gate crossing events recorded by the live monitor.</div>
+
+  <div class="stat-grid">
+    <div class="stat-tile">
+      <div class="stat-label">Inside Now</div>
+      <div class="stat-value green" id="log-inside">0</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-label">IN Events (Today)</div>
+      <div class="stat-value" id="log-in-today">0</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-label">OUT Events (Today)</div>
+      <div class="stat-value" id="log-out-today">0</div>
+    </div>
+    <div class="stat-tile">
+      <div class="stat-label">Total Events</div>
+      <div class="stat-value" id="log-total">0</div>
+    </div>
+  </div>
+
+  <div class="grid-2" style="margin-bottom:16px">
+    <div class="card">
+      <div class="card-title"><span>🏭</span> Currently Inside</div>
+      <div id="log-inside-list">
+        <div style="color:var(--text-3);font-size:11px">No one inside yet today</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title"><span>📁</span> Export to Excel</div>
+      <p style="font-size:11px;color:var(--text-3);margin-bottom:14px">Export gate events and daily summary (first IN / last OUT per person per day) to an Excel workbook.</p>
+      <div class="form-group" style="margin-bottom:12px">
+        <label class="form-label">Date Range</label>
+        <select class="form-select" id="export-days">
+          <option value="7">Last 7 days</option>
+          <option value="14">Last 14 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="90">Last 90 days</option>
+          <option value="9999">All time</option>
+        </select>
+      </div>
+      <button class="btn btn-primary" id="export-btn">📤 Download Excel Report</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <div class="card-title" style="margin:0"><span>🧾</span> Raw Event Log</div>
+      <select class="form-select" style="width:auto" id="log-filter-days">
+        <option value="1">Today</option>
+        <option value="7" selected>Last 7 days</option>
+        <option value="30">Last 30 days</option>
+        <option value="9999">All time</option>
+      </select>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Person</th>
+            <th>Event</th>
+            <th>Confidence</th>
+            <th>Track ID</th>
+          </tr>
+        </thead>
+        <tbody id="events-tbody">
+          <tr><td colspan="5" class="no-data">No events recorded</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- ── SETTINGS ───────────────────────────────────────────── -->
+<div class="page" id="page-settings">
+  <div class="section-title">Settings & Configuration</div>
+  <div class="section-sub">Runtime configuration, tips, and data management.</div>
+
+  <div class="grid-2">
+    <div>
+      <div class="settings-section">
+        <h3>🧠 Recognition Engine</h3>
+        <div class="settings-row"><span class="key">Library</span><span class="val">face-api.js 0.22.2</span></div>
+        <div class="settings-row"><span class="key">Backend</span><span class="val">TensorFlow.js (Browser)</span></div>
+        <div class="settings-row"><span class="key">Detector</span><span class="val">Tiny Face Detector</span></div>
+        <div class="settings-row"><span class="key">Recognition</span><span class="val">ArcFace 128-dim</span></div>
+        <div class="settings-row"><span class="key">Storage</span><span class="val">IndexedDB (Local)</span></div>
+        <div class="settings-row"><span class="key">Model Status</span><span class="val text-accent" id="set-model-status">—</span></div>
+      </div>
+      <div class="settings-section">
+        <h3>⚡ Performance Tuning</h3>
+        <div class="settings-row">
+          <span class="key">Recognition Threshold</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <input type="range" id="rec-threshold" min="35" max="70" value="50" style="width:100px">
+            <span class="val text-accent" id="rec-threshold-val">0.50</span>
+          </div>
+        </div>
+        <div style="font-size:10px;color:var(--text-3);padding:8px 0">Lower = stricter (fewer false positives). Default 0.50.</div>
+        <div class="settings-row">
+          <span class="key">Gate Cooldown (sec)</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            <input type="range" id="cooldown-range" min="5" max="60" value="20" style="width:100px">
+            <span class="val text-accent" id="cooldown-val">20s</span>
+          </div>
+        </div>
+        <div style="font-size:10px;color:var(--text-3);padding:8px 0">Minimum seconds between duplicate IN/OUT events for the same person.</div>
+        <div class="settings-row">
+          <span class="key">Detection Input Size</span>
+          <select class="form-select" style="width:auto" id="det-input-size">
+            <option value="224">224px (fastest)</option>
+            <option value="320" selected>320px (balanced)</option>
+            <option value="416">416px (accurate)</option>
+          </select>
+        </div>
+      </div>
+      <div class="settings-section">
+        <h3>🗑 Data Management</h3>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <button class="btn btn-danger" id="clear-events-data-btn">Delete All Gate Events</button>
+          <button class="btn btn-danger" id="clear-all-data-btn">⚠️ Reset Everything (Persons + Events)</button>
+        </div>
+      </div>
+    </div>
+    <div>
+      <div class="settings-section">
+        <h3>🚀 Deployment Guide</h3>
+        <div class="info-box">
+          <strong>Vercel Deploy (Static)</strong><br>
+          1. Place this <code>index.html</code> in your project root<br>
+          2. Add <code>vercel.json</code> (see below) or leave empty for auto-detect<br>
+          3. Run <code>vercel deploy</code> or connect GitHub repo<br><br>
+          <strong>Optional vercel.json:</strong><br>
+          <code style="font-size:10px;line-height:1.8">{"rewrites":[{"source":"/(.*)", "destination":"/index.html"}]}</code><br><br>
+          <strong>Camera Access:</strong> Vercel serves HTTPS automatically — camera access is enabled. For local dev, use <code>localhost</code>.
+        </div>
+      </div>
+      <div class="settings-section">
+        <h3>💡 Best Practices</h3>
+        <div class="info-box">
+          1. Register each person with <strong>3–5 angles</strong> (front, left, right, up, down)<br>
+          2. Use <strong>good lighting</strong> and a clear background for registration<br>
+          3. Mount camera so the gate lane fills most of the frame<br>
+          4. Set the gate line exactly where feet cross the threshold<br>
+          5. Avoid wide-angle cameras at long distances — face pixels decrease sharply<br>
+          6. Data is stored <strong>locally in your browser</strong>. Use the Excel export to back up.<br>
+          7. Models are cached after first load — subsequent starts are instant
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+</main><!-- /.app-main -->
+</div><!-- /#app -->
+
+<!-- Toast container -->
+<div id="toast-container"></div>
+
+<!-- Hidden canvas for image processing -->
+<canvas id="util-canvas" style="display:none"></canvas>
+
+<!-- ═══════════════════════════════════════════════════════════
+  APPLICATION SCRIPT
+══════════════════════════════════════════════════════════════ -->
+<script>
+'use strict';
+
+/* ──────────────────────────────────────────────────────────────
+   CONFIG
+────────────────────────────────────────────────────────────── */
+const CFG = {
+  modelUrl: 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights',
+  recThreshold: 0.50,    // Euclidean distance threshold
+  gateCooldown: 20,      // seconds between duplicate same-type events
+  lineBuffer: 15,        // px buffer zone around gate line
+  minCrossing: 20,       // min px movement to count as crossing
+  trackMaxAge: 2000,     // ms before track expires
+  trackMaxDist: 180,     // max px for centroid matching
+  detInputSize: 320,     // face detector input size
+  frameSkip: 2,          // run detection every N frames
+  maxEventHistory: 50,   // events to keep in memory
+  dbVersion: 2,
+  dbName: 'gateai_db',
+};
+
+/* ──────────────────────────────────────────────────────────────
+   DATABASE (IndexedDB)
+────────────────────────────────────────────────────────────── */
+const DB = (() => {
+  let _db = null;
+
+  function open() {
+    return new Promise((res, rej) => {
+      const req = indexedDB.open(CFG.dbName, CFG.dbVersion);
+      req.onupgradeneeded = e => {
+        const db = e.target.result;
+        if (!db.objectStoreNames.contains('persons')) {
+          const ps = db.createObjectStore('persons', { keyPath: 'id', autoIncrement: true });
+          ps.createIndex('name', 'name', { unique: true });
+        }
+        if (!db.objectStoreNames.contains('events')) {
+          const es = db.createObjectStore('events', { keyPath: 'id', autoIncrement: true });
+          es.createIndex('timestamp', 'timestamp');
+          es.createIndex('personName', 'personName');
+          es.createIndex('eventDate', 'eventDate');
+        }
+      };
+      req.onsuccess = e => { _db = e.target.result; res(_db); };
+      req.onerror = e => rej(e.target.error);
+    });
+  }
+
+  function tx(stores, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = _db.transaction(stores, mode);
+      t.onerror = e => rej(e.target.error);
+      fn(t, res, rej);
+    });
+  }
+
+  function getAllPersons() {
+    return tx(['persons'], 'readonly', (t, res) => {
+      const req = t.objectStore('persons').getAll();
+      req.onsuccess = e => res(e.target.result);
+    });
+  }
+
+  function savePerson(person) {
+    return tx(['persons'], 'readwrite', (t, res, rej) => {
+      const store = t.objectStore('persons');
+      // Check if name exists
+      const idx = store.index('name');
+      const getReq = idx.get(person.name);
+      getReq.onsuccess = e => {
+        const existing = e.target.result;
+        if (existing) {
+          // Merge descriptors
+          const merged = [...(existing.descriptors || []), ...(person.descriptors || [])];
+          existing.descriptors = merged.slice(-20); // max 20
+          existing.employeeId = person.employeeId || existing.employeeId;
+          existing.department = person.department || existing.department;
+          existing.email = person.email || existing.email;
+          existing.photoDataUrl = person.photoDataUrl || existing.photoDataUrl;
+          const putReq = store.put(existing);
+          putReq.onsuccess = () => res(existing.id);
+          putReq.onerror = e2 => rej(e2.target.error);
+        } else {
+          const putReq = store.add(person);
+          putReq.onsuccess = e2 => res(e2.target.result);
+          putReq.onerror = e2 => rej(e2.target.error);
+        }
+      };
+    });
+  }
+
+  function deletePerson(id) {
+    return tx(['persons'], 'readwrite', (t, res) => {
+      const req = t.objectStore('persons').delete(id);
+      req.onsuccess = () => res();
+    });
+  }
+
+  function clearPersons() {
+    return tx(['persons'], 'readwrite', (t, res) => {
+      const req = t.objectStore('persons').clear();
+      req.onsuccess = () => res();
+    });
+  }
+
+  function saveEvent(evt) {
+    return tx(['events'], 'readwrite', (t, res) => {
+      const req = t.objectStore('events').add(evt);
+      req.onsuccess = e => res(e.target.result);
+    });
+  }
+
+  function getEvents(daysBack = 7) {
+    return new Promise((res) => {
+      const cutoff = daysBack >= 9000 ? '' : (() => {
+        const d = new Date();
+        d.setDate(d.getDate() - (daysBack - 1));
+        return d.toISOString().slice(0, 10);
+      })();
+      const t = _db.transaction(['events'], 'readonly');
+      const req = t.objectStore('events').getAll();
+      req.onsuccess = e => {
+        let rows = e.target.result;
+        if (cutoff) rows = rows.filter(r => r.eventDate >= cutoff);
+        rows.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+        res(rows);
+      };
+    });
+  }
+
+  function clearEvents() {
+    return tx(['events'], 'readwrite', (t, res) => {
+      const req = t.objectStore('events').clear();
+      req.onsuccess = () => res();
+    });
+  }
+
+  return { open, getAllPersons, savePerson, deletePerson, clearPersons, saveEvent, getEvents, clearEvents };
+})();
+
+/* ──────────────────────────────────────────────────────────────
+   FACE ENGINE
+────────────────────────────────────────────────────────────── */
+const FaceEngine = (() => {
+  let _loaded = false;
+  let _matcher = null;
+  let _persons = [];
+
+  async function loadModels(onProgress) {
+    const models = [
+      { name: 'Tiny Face Detector', fn: () => faceapi.nets.tinyFaceDetector.loadFromUri(CFG.modelUrl) },
+      { name: 'Landmark Net (68pt tiny)', fn: () => faceapi.nets.faceLandmark68TinyNet.loadFromUri(CFG.modelUrl) },
+      { name: 'Face Recognition Net', fn: () => faceapi.nets.faceRecognitionNet.loadFromUri(CFG.modelUrl) },
+    ];
+    for (let i = 0; i < models.length; i++) {
+      onProgress && onProgress(models[i].name, Math.round((i / models.length) * 100));
+      await models[i].fn();
+    }
+    onProgress && onProgress('Done', 100);
+    _loaded = true;
+  }
+
+  function detectorOptions() {
+    return new faceapi.TinyFaceDetectorOptions({
+      inputSize: CFG.detInputSize,
+      scoreThreshold: 0.45,
+    });
+  }
+
+  async function detectAll(input) {
+    if (!_loaded) return [];
+    return faceapi
+      .detectAllFaces(input, detectorOptions())
+      .withFaceLandmarks(true)
+      .withFaceDescriptors();
+  }
+
+  async function detectOne(input) {
+    if (!_loaded) return null;
+    return faceapi
+      .detectSingleFace(input, detectorOptions())
+      .withFaceLandmarks(true)
+      .withFaceDescriptor();
+  }
+
+  async function rebuildMatcher() {
+    _persons = await DB.getAllPersons();
+    const labeled = _persons
+      .filter(p => p.descriptors && p.descriptors.length > 0)
+      .map(p => new faceapi.LabeledFaceDescriptors(
+        p.name,
+        p.descriptors.map(d => new Float32Array(d))
+      ));
+    _matcher = labeled.length > 0
+      ? new faceapi.FaceMatcher(labeled, CFG.recThreshold)
+      : null;
+  }
+
+  function matchDescriptor(descriptor) {
+    if (!_matcher) return { label: 'Unknown', distance: 1 };
+    const result = _matcher.findBestMatch(descriptor);
+    return { label: result.label, distance: result.distance };
+  }
+
+  function isLoaded() { return _loaded; }
+  function getPersonCount() { return _persons.length; }
+
+  return { loadModels, detectAll, detectOne, rebuildMatcher, matchDescriptor, isLoaded, getPersonCount };
+})();
+
+/* ──────────────────────────────────────────────────────────────
+   GATE TRACKER
+────────────────────────────────────────────────────────────── */
+class GateTracker {
+  constructor() {
+    this.tracks = new Map();
+    this.nextId = 1;
+    this.recentEvents = [];   // in-memory for display
+    this.presenceMap = {};    // name -> last event type
+  }
+
+  reset() {
+    this.tracks.clear();
+    this.nextId = 1;
+  }
+
+  _center(bbox) { // bbox: {x,y,width,height}
+    return { x: bbox.x + bbox.width / 2, y: bbox.y + bbox.height / 2 };
+  }
+
+  _getSide(center, cfg) {
+    const { orientation, lineRatio, frameW, frameH } = cfg;
+    const linePx = orientation === 'vertical'
+      ? lineRatio * frameW
+      : lineRatio * frameH;
+    const coord = orientation === 'vertical' ? center.x : center.y;
+    if (coord < linePx - CFG.lineBuffer) return 'before';
+    if (coord > linePx + CFG.lineBuffer) return 'after';
+    return 'line';
+  }
+
+  _eventType(fromSide, toSide, entryDir) {
+    const dir = `${fromSide}_to_${toSide}`;
+    const entryNorm = {
+      'left_to_right': 'before_to_after',
+      'right_to_left': 'after_to_before',
+      'top_to_bottom': 'before_to_after',
+      'bottom_to_top': 'after_to_before',
+    }[entryDir] || 'before_to_after';
+    return dir === entryNorm ? 'IN' : 'OUT';
+  }
+
+  async update(detections, cfg) {
+    const now = Date.now();
+    const events = [];
+
+    // Expire old tracks
+    for (const [id, t] of this.tracks) {
+      if (now - t.lastSeen > CFG.trackMaxAge) this.tracks.delete(id);
+    }
+
+    // Build detection list with centers
+    const dets = detections.map(d => ({
+      ...d,
+      center: this._center(d.detection.box),
+      matched: false,
+    }));
+
+    // Match detections to existing tracks
+    const sortedTracks = [...this.tracks.values()].sort((a, b) => b.lastSeen - a.lastSeen);
+    for (const track of sortedTracks) {
+      let best = null, bestDist = Infinity;
+      for (const det of dets) {
+        if (det.matched) continue;
+        const dx = det.center.x - track.center.x;
+        const dy = det.center.y - track.center.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        const maxDist = Math.max(CFG.trackMaxDist, track.bbox.width * 1.5);
+        if (dist < maxDist && dist < bestDist) { best = det; bestDist = dist; }
+      }
+      if (!best) continue;
+      best.matched = true;
+
+      // Update track
+      track.center = best.center;
+      track.bbox = best.detection.box;
+      track.lastSeen = now;
+      track.history.push({ ...best.center });
+      if (track.history.length > 10) track.history.shift();
+
+      // Update identity
+      if (best.name && best.name !== 'Unknown') {
+        if (track.name === 'Unknown' || best.confidence > track.confidence) {
+          track.name = best.name;
+          track.confidence = best.confidence;
+        }
+      }
+
+      // Check gate crossing
+      const side = this._getSide(track.center, cfg);
+      if (side !== 'line') {
+        const prev = track.lastSide;
+        if (prev && prev !== side) {
+          // Check minimum movement
+          if (track.history.length >= 2) {
+            const h = track.history;
+            const prev2 = h[h.length - 2], curr = h[h.length - 1];
+            const movement = cfg.orientation === 'vertical'
+              ? Math.abs(curr.x - prev2.x)
+              : Math.abs(curr.y - prev2.y);
+            if (movement >= CFG.minCrossing) {
+              const evType = this._eventType(prev, side, cfg.entryDir);
+              // Cooldown check
+              const lastEvAt = track.lastEventAt || 0;
+              if (evType !== track.lastEventType || (now - lastEvAt) > CFG.gateCooldown * 1000) {
+                track.lastEventType = evType;
+                track.lastEventAt = now;
+                events.push({ track, evType });
+              }
+            }
+          }
+        }
+        track.lastSide = side;
+      }
+    }
+
+    // Create new tracks for unmatched detections
+    for (const det of dets) {
+      if (det.matched) continue;
+      const center = det.center;
+      const side = this._getSide(center, cfg);
+      this.tracks.set(this.nextId, {
+        id: this.nextId++,
+        center, bbox: det.detection.box,
+        name: det.name || 'Unknown',
+        confidence: det.confidence || 0,
+        lastSeen: now,
+        history: [{ ...center }],
+        lastSide: side !== 'line' ? side : null,
+        lastEventType: null,
+        lastEventAt: 0,
+      });
+    }
+
+    // Process gate events
+    const logged = [];
+    for (const { track, evType } of events) {
+      if (!track.name || track.name === 'Unknown') {
+        logged.push({ success: false, message: `Unknown person crossed (track #${track.id})`, evType, name: 'Unknown' });
+        continue;
+      }
+      const now2 = new Date();
+      const ts = now2.toISOString().replace('T', ' ').slice(0, 19);
+      const dateStr = ts.slice(0, 10);
+      await DB.saveEvent({
+        personName: track.name,
+        eventType: evType,
+        timestamp: ts,
+        eventDate: dateStr,
+        confidence: track.confidence,
+        trackId: track.id,
+      });
+      this.presenceMap[track.name] = evType;
+      const ev = {
+        time: ts.slice(11, 19),
+        name: track.name,
+        eventType: evType,
+        confidence: track.confidence,
+        success: true,
+      };
+      this.recentEvents.unshift(ev);
+      if (this.recentEvents.length > CFG.maxEventHistory) this.recentEvents.pop();
+      logged.push(ev);
+    }
+
+    return logged;
+  }
+
+  getPresence() { return this.presenceMap; }
+  getEvents() { return this.recentEvents; }
+}
+
+/* ──────────────────────────────────────────────────────────────
+   CANVAS DRAWING
+────────────────────────────────────────────────────────────── */
+function drawGateFrame(canvas, tracks, cfg, videoW, videoH) {
+  const ctx = canvas.getContext('2d');
+  canvas.width = videoW; canvas.height = videoH;
+  ctx.clearRect(0, 0, videoW, videoH);
+
+  const { orientation, lineRatio } = cfg;
+  const linePx = orientation === 'vertical' ? lineRatio * videoW : lineRatio * videoH;
+
+  // Draw gate line
+  ctx.save();
+  ctx.setLineDash([12, 6]);
+  ctx.strokeStyle = 'rgba(0, 230, 118, 0.85)';
+  ctx.lineWidth = 2;
+  ctx.shadowColor = '#00e676';
+  ctx.shadowBlur = 10;
+  ctx.beginPath();
+  if (orientation === 'vertical') {
+    ctx.moveTo(linePx, 0); ctx.lineTo(linePx, videoH);
+  } else {
+    ctx.moveTo(0, linePx); ctx.lineTo(videoW, linePx);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // IN / OUT labels on line
+  ctx.font = '600 12px IBM Plex Mono, monospace';
+  ctx.fillStyle = 'rgba(0, 230, 118, 0.9)';
+  const entryDir = cfg.entryDir;
+  if (orientation === 'vertical') {
+    const inLeft = entryDir === 'left_to_right';
+    ctx.fillText(inLeft ? 'IN ▶' : '◀ OUT', 10, 22);
+    const txt = inLeft ? '◀ OUT' : 'IN ▶';
+    ctx.fillText(txt, videoW - 70, 22);
+  } else {
+    const inTop = entryDir === 'top_to_bottom';
+    ctx.fillText(inTop ? 'IN ▼' : '▲ OUT', 8, linePx - 8);
+    ctx.fillText(inTop ? '▲ OUT' : 'IN ▼', 8, linePx + 20);
+  }
+
+  // Draw tracks
+  for (const track of tracks.values()) {
+    const b = track.bbox;
+    const known = track.name && track.name !== 'Unknown';
+    const color = known ? '#00e676' : '#ff3d3d';
+    const conf = track.confidence > 0 ? ` ${(track.confidence * 100).toFixed(0)}%` : '';
+    const label = `#${track.id} ${track.name}${conf}`;
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.strokeRect(b.x, b.y, b.width, b.height);
+    ctx.restore();
+
+    // Label background
+    const tw = ctx.measureText(label).width + 12;
+    const lx = Math.max(0, b.x);
+    const ly = Math.max(0, b.y - 24);
+    ctx.fillStyle = 'rgba(5, 12, 26, 0.82)';
+    ctx.fillRect(lx, ly, tw, 20);
+    ctx.fillStyle = color;
+    ctx.font = '500 11px IBM Plex Mono, monospace';
+    ctx.fillText(label, lx + 6, ly + 14);
+
+    // Center dot
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(track.center.x, track.center.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+/* ──────────────────────────────────────────────────────────────
+   TOAST NOTIFICATIONS
+────────────────────────────────────────────────────────────── */
+function toast(message, type = 'info', duration = 3500) {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  const icons = { success: '✅', error: '❌', info: 'ℹ️', warning: '⚠️' };
+  el.innerHTML = `<span>${icons[type] || 'ℹ️'}</span><span>${message}</span>`;
+  document.getElementById('toast-container').appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .4s'; setTimeout(() => el.remove(), 400); }, duration);
+}
+
+/* ──────────────────────────────────────────────────────────────
+   UI HELPERS
+────────────────────────────────────────────────────────────── */
+function setEngineStatus(state) {
+  const dot = document.getElementById('engine-dot');
+  const txt = document.getElementById('engine-text');
+  const states = {
+    init:    ['', 'Initializing…'],
+    loading: ['busy', 'Loading models…'],
+    ready:   ['ready', 'Ready'],
+    error:   ['error', 'Error'],
+    running: ['ready', 'Monitoring'],
+  };
+  const [cls, label] = states[state] || ['', state];
+  dot.className = 'status-dot' + (cls ? ` ${cls}` : '');
+  txt.textContent = label;
+}
+
+function updateRegCount() {
+  const n = FaceEngine.getPersonCount();
+  document.getElementById('reg-count').textContent = n;
+}
+
+/* ──────────────────────────────────────────────────────────────
+   GATE MONITOR PAGE
+────────────────────────────────────────────────────────────── */
+const GatePage = (() => {
+  let _stream = null;
+  let _running = false;
+  let _tracker = new GateTracker();
+  let _frameCount = 0;
+  let _startTime = 0;
+  let _animId = null;
+
+  const video = document.getElementById('gate-video');
+  const canvas = document.getElementById('gate-canvas');
+  const placeholder = document.getElementById('gate-placeholder');
+  const recBadge = document.getElementById('rec-badge');
+  const startBtn = document.getElementById('start-gate-btn');
+  const stopBtn = document.getElementById('stop-gate-btn');
+  const eventsFeed = document.getElementById('events-feed');
+  const insideList = document.getElementById('inside-list');
+
+  function getConfig() {
+    const frameW = video.videoWidth || 640;
+    const frameH = video.videoHeight || 480;
+    const orientation = document.getElementById('gate-orientation').value;
+    const entryDir = document.getElementById('gate-entry-dir').value;
+    const lineRatio = parseInt(document.getElementById('line-ratio').value) / 100;
+    return { orientation, entryDir, lineRatio, frameW, frameH };
+  }
+
+  async function start() {
+    if (_running) return;
+    if (!FaceEngine.isLoaded()) { toast('Models not loaded yet. Please wait.', 'warning'); return; }
+
+    const srcVal = document.getElementById('cam-source-sel').value;
+    try {
+      const constraints = { video: { deviceId: srcVal !== '0' ? { exact: srcVal } : undefined, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
+      _stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (e) {
+      // Try default camera
+      try { _stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }); }
+      catch (e2) { toast(`Camera error: ${e2.message}`, 'error'); return; }
+    }
+
+    video.srcObject = _stream;
+    await new Promise(r => video.onloadedmetadata = r);
+
+    placeholder.style.display = 'none';
+    video.style.display = 'block';
+    canvas.style.display = 'block';
+    recBadge.style.display = 'flex';
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+    _running = true;
+    _frameCount = 0;
+    _startTime = performance.now();
+    _tracker.reset();
+    setEngineStatus('running');
+
+    loop();
+  }
+
+  async function loop() {
+    if (!_running) return;
+    _animId = requestAnimationFrame(loop);
+
+    _frameCount++;
+    const elapsed = (performance.now() - _startTime) / 1000;
+    const fps = (_frameCount / elapsed).toFixed(1);
+
+    // Run detection every N frames
+    if (_frameCount % CFG.frameSkip === 0) {
+      try {
+        const dets = await FaceEngine.detectAll(video);
+        const processed = dets.map(d => {
+          const match = FaceEngine.matchDescriptor(d.descriptor);
+          return {
+            ...d,
+            name: match.label,
+            confidence: 1 - match.distance,
+          };
+        });
+        const cfg = getConfig();
+        const events = await _tracker.update(processed, cfg);
+        if (events.length > 0) updateEventsFeed();
+      } catch (e) { /* frame error, skip */ }
+    }
+
+    // Draw every frame
+    const cfg = getConfig();
+    drawGateFrame(canvas, _tracker.tracks, cfg, video.videoWidth, video.videoHeight);
+
+    // Update stats
+    document.getElementById('stat-fps').textContent = fps;
+    document.getElementById('stat-tracks').textContent = _tracker.tracks.size;
+    document.getElementById('stat-frames').textContent = _frameCount;
+
+    // Inside count
+    const presence = _tracker.getPresence();
+    const inside = Object.values(presence).filter(v => v === 'IN').length;
+    document.getElementById('stat-inside').textContent = inside;
+
+    updateInsideList(presence);
+  }
+
+  function stop() {
+    _running = false;
+    if (_animId) cancelAnimationFrame(_animId);
+    if (_stream) { _stream.getTracks().forEach(t => t.stop()); _stream = null; }
+    video.srcObject = null;
+    video.style.display = 'none';
+    canvas.style.display = 'none';
+    placeholder.style.display = 'flex';
+    recBadge.style.display = 'none';
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    document.getElementById('stat-fps').textContent = '—';
+    document.getElementById('stat-tracks').textContent = '—';
+    document.getElementById('stat-frames').textContent = '—';
+    setEngineStatus('ready');
+  }
+
+  function updateEventsFeed() {
+    const events = _tracker.getEvents().slice(0, 12);
+    if (events.length === 0) {
+      eventsFeed.innerHTML = '<div style="color:var(--text-3);font-size:11px;text-align:center;padding:20px 0">No events yet</div>';
+      return;
+    }
+    eventsFeed.innerHTML = events.map(e => `
+      <div class="event-row">
+        <span class="event-badge ${e.eventType}">${e.eventType}</span>
+        <span class="event-name">${e.name}</span>
+        <span class="event-time">${e.time}</span>
+      </div>`).join('');
+  }
+
+  function updateInsideList(presence) {
+    const inside = Object.entries(presence).filter(([, v]) => v === 'IN').map(([k]) => k);
+    if (inside.length === 0) {
+      insideList.innerHTML = '<div style="color:var(--text-3);font-size:11px">No employees inside</div>';
+    } else {
+      insideList.innerHTML = inside.map(n => `
+        <div class="presence-chip"><span class="dot"></span>${n}</div>`).join('');
+    }
+  }
+
+  function init() {
+    document.getElementById('start-gate-btn').onclick = start;
+    document.getElementById('stop-gate-btn').onclick = stop;
+    document.getElementById('clear-events-btn').onclick = () => {
+      _tracker.recentEvents = [];
+      updateEventsFeed();
+    };
+    document.getElementById('line-ratio').oninput = e => {
+      document.getElementById('line-ratio-val').textContent = e.target.value + '%';
+    };
+    document.getElementById('gate-orientation').onchange = e => {
+      const dir = document.getElementById('gate-entry-dir');
+      const v = e.target.value;
+      dir.innerHTML = v === 'vertical'
+        ? '<option value="left_to_right">Left → Right = IN</option><option value="right_to_left">Right → Left = IN</option>'
+        : '<option value="top_to_bottom">Top → Bottom = IN</option><option value="bottom_to_top">Bottom → Top = IN</option>';
+    };
+  }
+
+  return { init, stop };
+})();
+
+/* ──────────────────────────────────────────────────────────────
+   REGISTER PAGE
+────────────────────────────────────────────────────────────── */
+const RegisterPage = (() => {
+  const ANGLES = [
+    { key: 'front', label: 'Front', icon: '😊', hint: 'Look straight at the camera' },
+    { key: 'left',  label: 'Left',  icon: '👈', hint: 'Turn slightly left' },
+    { key: 'right', label: 'Right', icon: '👉', hint: 'Turn slightly right' },
+    { key: 'up',    label: 'Up',    icon: '☝️', hint: 'Tilt face upward' },
+    { key: 'down',  label: 'Down',  icon: '👇', hint: 'Tilt face downward' },
+  ];
+
+  const captured = {}; // angle key -> {descriptor, photoDataUrl}
+  let _stream = null;
+  let _activeAngle = null;
+
+  function init() {
+    buildAngleGrid();
+    document.getElementById('capture-btn').onclick = captureCurrentAngle;
+    document.getElementById('retake-btn').onclick = retake;
+    document.getElementById('register-btn').onclick = registerEmployee;
+    document.getElementById('upload-photo').onchange = handleUpload;
+  }
+
+  function buildAngleGrid() {
+    const grid = document.getElementById('angle-grid');
+    grid.innerHTML = ANGLES.map(a => `
+      <div class="angle-card" id="angle-card-${a.key}" onclick="RegisterPage._selectAngle('${a.key}')">
+        <div class="angle-icon">${a.icon}</div>
+        <div class="angle-label">${a.label}</div>
+        <div class="angle-status" id="angle-status-${a.key}">Not captured</div>
+      </div>`).join('');
+  }
+
+  async function _selectAngle(key) {
+    _activeAngle = key;
+    const hint = ANGLES.find(a => a.key === key).hint;
+
+    const overlay = document.getElementById('reg-overlay');
+    const video = document.getElementById('reg-video');
+    const guide = document.getElementById('face-guide');
+
+    // Highlight selected card
+    ANGLES.forEach(a => document.getElementById(`angle-card-${a.key}`).style.borderColor = '');
+    document.getElementById(`angle-card-${key}`).style.borderColor = 'var(--accent)';
+
+    if (!_stream || !_stream.active) {
+      overlay.innerHTML = `<span style="font-size:20px">📷</span><span>Opening camera…</span>`;
+      overlay.style.display = 'flex';
+      try {
+        _stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+        video.srcObject = _stream;
+        await new Promise(r => video.onloadedmetadata = r);
+      } catch(e) {
+        overlay.innerHTML = `<span>❌ Camera error: ${e.message}</span>`;
+        return;
+      }
+    }
+    video.style.display = 'block';
+    overlay.style.display = 'none';
+    guide.style.display = 'block';
+    document.getElementById('capture-btn').disabled = false;
+    document.getElementById('capture-btn').textContent = `📸 Capture: ${key.toUpperCase()}`;
+
+    // Show hint
+    const hintEl = document.createElement('div');
+    hintEl.style.cssText = 'position:absolute;bottom:12px;left:50%;transform:translateX(-50%);background:rgba(5,12,26,.8);padding:6px 14px;border-radius:99px;font-size:11px;color:var(--accent);z-index:10;backdrop-filter:blur(6px);white-space:nowrap';
+    hintEl.textContent = hint;
+    hintEl.id = 'angle-hint';
+    document.getElementById('reg-video-wrap').querySelector('#angle-hint')?.remove();
+    document.getElementById('reg-video-wrap').appendChild(hintEl);
+  }
+
+  async function captureCurrentAngle() {
+    if (!_activeAngle || !_stream) return;
+    const video = document.getElementById('reg-video');
+    const canvas = document.getElementById('util-canvas');
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+    canvas.getContext('2d').drawImage(video, 0, 0);
+
+    // Try to detect a face
+    const det = await FaceEngine.detectOne(canvas);
+    if (!det) { toast('No face detected. Try better lighting or move closer.', 'warning'); return; }
+
+    const descriptor = Array.from(det.descriptor);
+    const photoDataUrl = canvas.toDataURL('image/jpeg', 0.7);
+
+    captured[_activeAngle] = { descriptor, photoDataUrl };
+    document.getElementById(`angle-card-${_activeAngle}`).classList.add('captured');
+    document.getElementById(`angle-status-${_activeAngle}`).textContent = '✓ Captured';
+
+    updateProgress();
+    document.getElementById('retake-btn').style.display = 'inline-flex';
+    toast(`${_activeAngle} angle captured!`, 'success', 2000);
+    updateRegisterBtn();
+  }
+
+  async function handleUpload(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = async () => {
+      const canvas = document.getElementById('util-canvas');
+      canvas.width = img.width; canvas.height = img.height;
+      canvas.getContext('2d').drawImage(img, 0, 0);
+      const det = await FaceEngine.detectOne(canvas);
+      if (!det) { toast('No face found in uploaded photo.', 'error'); return; }
+      const descriptor = Array.from(det.descriptor);
+      const photoDataUrl = canvas.toDataURL('image/jpeg', 0.7);
+      captured['front'] = { descriptor, photoDataUrl };
+      document.getElementById('angle-card-front').classList.add('captured');
+      document.getElementById('angle-status-front').textContent = '✓ Captured (upload)';
+      document.getElementById('upload-preview').style.display = 'block';
+      document.getElementById('upload-img').src = photoDataUrl;
+      updateProgress();
+      updateRegisterBtn();
+      toast('Front angle captured from upload!', 'success');
+    };
+    img.src = url;
+  }
+
+  function retake() {
+    if (_activeAngle && captured[_activeAngle]) {
+      delete captured[_activeAngle];
+      document.getElementById(`angle-card-${_activeAngle}`).classList.remove('captured');
+      document.getElementById(`angle-status-${_activeAngle}`).textContent = 'Not captured';
+      updateProgress();
+      updateRegisterBtn();
+    }
+  }
+
+  function updateProgress() {
+    const keys = Object.keys(captured);
+    const prog = document.getElementById('capture-progress');
+    if (keys.length === 0) {
+      prog.innerHTML = '<div style="color:var(--text-3);font-size:11px">No angles captured yet</div>';
+    } else {
+      prog.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <div style="flex:1;height:4px;background:var(--bg-e);border-radius:99px;overflow:hidden">
+            <div style="height:100%;background:var(--accent);width:${(keys.length/ANGLES.length*100).toFixed(0)}%;transition:width .3s"></div>
+          </div>
+          <span style="font-size:11px;color:var(--text-2)">${keys.length}/${ANGLES.length}</span>
+        </div>
+        ${keys.map(k => `<div style="font-size:11px;color:var(--accent)">✓ ${k}</div>`).join('')}`;
+    }
+  }
+
+  function updateRegisterBtn() {
+    const hasFront = !!captured['front'];
+    const nameOk = document.getElementById('reg-name').value.trim().length > 0;
+    document.getElementById('register-btn').disabled = !hasFront || !nameOk;
+  }
+
+  document.getElementById && (() => {
+    const nameInput = document.getElementById('reg-name');
+    if (nameInput) nameInput.oninput = updateRegisterBtn;
+  })();
+
+  async function registerEmployee() {
+    const name = document.getElementById('reg-name').value.trim();
+    const empId = document.getElementById('reg-empid').value.trim();
+    const dept = document.getElementById('reg-dept').value.trim();
+    const email = document.getElementById('reg-email').value.trim();
+
+    if (!name) { toast('Please enter a name.', 'error'); return; }
+    if (!captured['front']) { toast('Front angle is required.', 'error'); return; }
+
+    const descriptors = Object.values(captured).map(c => c.descriptor);
+    const photoDataUrl = captured['front']?.photoDataUrl || null;
+
+    const btn = document.getElementById('register-btn');
+    btn.disabled = true; btn.textContent = '⏳ Saving…';
+
+    try {
+      await DB.savePerson({
+        name, employeeId: empId, department: dept, email,
+        registeredDate: new Date().toISOString().replace('T', ' ').slice(0, 19),
+        descriptors,
+        photoDataUrl,
+      });
+      await FaceEngine.rebuildMatcher();
+      updateRegCount();
+
+      // Reset form
+      Object.keys(captured).forEach(k => {
+        delete captured[k];
+        document.getElementById(`angle-card-${k}`)?.classList.remove('captured');
+        const el = document.getElementById(`angle-status-${k}`);
+        if (el) el.textContent = 'Not captured';
+      });
+      ['reg-name','reg-empid','reg-dept','reg-email'].forEach(id => {
+        const el = document.getElementById(id); if (el) el.value = '';
+      });
+      updateProgress();
+      updateRegisterBtn();
+
+      const resultEl = document.getElementById('reg-result');
+      resultEl.style.display = 'block';
+      resultEl.innerHTML = `<div class="toast success" style="position:relative;top:0;right:0;animation:none">✅ ${name} registered with ${descriptors.length} angle(s)!</div>`;
+      setTimeout(() => { resultEl.style.display = 'none'; }, 4000);
+
+      if (_stream) { _stream.getTracks().forEach(t => t.stop()); _stream = null; }
+      document.getElementById('reg-video').style.display = 'none';
+      document.getElementById('reg-overlay').style.display = 'flex';
+      document.getElementById('reg-overlay').innerHTML = `<span style="font-size:32px">✅</span><span>${name} registered!</span>`;
+      document.getElementById('face-guide').style.display = 'none';
+      document.getElementById('reg-video-wrap').querySelector('#angle-hint')?.remove();
+
+    } catch(e) {
+      toast(`Registration failed: ${e.message}`, 'error');
+    }
+
+    btn.disabled = false; btn.textContent = '🎓 Register Employee';
+  }
+
+  return { init, _selectAngle };
+})();
+
+// Make _selectAngle globally accessible for onclick
+window.RegisterPage = RegisterPage;
+
+/* ──────────────────────────────────────────────────────────────
+   DATABASE PAGE
+────────────────────────────────────────────────────────────── */
+const DatabasePage = (() => {
+  async function refresh() {
+    const persons = await DB.getAllPersons();
+    const tbody = document.getElementById('persons-tbody');
+    if (persons.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" class="no-data">No employees registered yet</td></tr>';
+      return;
+    }
+    tbody.innerHTML = persons.map(p => `
+      <tr>
+        <td>${p.photoDataUrl
+          ? `<img class="photo-thumb" src="${p.photoDataUrl}">`
+          : `<div class="no-photo">👤</div>`}</td>
+        <td><strong>${p.name}</strong></td>
+        <td class="text-muted">${p.employeeId || '—'}</td>
+        <td class="text-muted">${p.department || '—'}</td>
+        <td class="text-muted" style="font-size:11px">${p.email || '—'}</td>
+        <td class="text-muted" style="font-size:11px">${p.registeredDate?.slice(0,10) || '—'}</td>
+        <td><span class="tag">${(p.descriptors || []).length} angles</span></td>
+        <td>
+          <button class="btn btn-danger btn-sm" onclick="DatabasePage._delete(${p.id}, '${p.name.replace(/'/g, "\\'")}')">Remove</button>
+        </td>
+      </tr>`).join('');
+  }
+
+  async function _delete(id, name) {
+    if (!confirm(`Remove ${name} from the system?`)) return;
+    await DB.deletePerson(id);
+    await FaceEngine.rebuildMatcher();
+    updateRegCount();
+    refresh();
+    toast(`${name} removed.`, 'info');
+  }
+
+  function init() {
+    document.getElementById('clear-all-btn').onclick = async () => {
+      if (!confirm('Delete ALL registered employees? This cannot be undone.')) return;
+      await DB.clearPersons();
+      await FaceEngine.rebuildMatcher();
+      updateRegCount();
+      refresh();
+      toast('All employees cleared.', 'warning');
+    };
+  }
+
+  return { init, refresh, _delete };
+})();
+
+window.DatabasePage = DatabasePage;
+
+/* ──────────────────────────────────────────────────────────────
+   LOGS PAGE
+────────────────────────────────────────────────────────────── */
+const LogsPage = (() => {
+  async function refresh() {
+    const days = parseInt(document.getElementById('log-filter-days').value);
+    const events = await DB.getEvents(days);
+
+    // Stats
+    const today = new Date().toISOString().slice(0, 10);
+    const todayEvents = events.filter(e => e.eventDate === today);
+    const inToday = todayEvents.filter(e => e.eventType === 'IN').length;
+    const outToday = todayEvents.filter(e => e.eventType === 'OUT').length;
+
+    // Presence: last event per person
+    const presenceMap = {};
+    const allEvents = await DB.getEvents(9999);
+    const todayAll = allEvents.filter(e => e.eventDate === today);
+    todayAll.forEach(e => {
+      if (!presenceMap[e.personName] || e.timestamp > presenceMap[e.personName].timestamp) {
+        presenceMap[e.personName] = e;
+      }
+    });
+    const insideNow = Object.values(presenceMap).filter(e => e.eventType === 'IN');
+
+    document.getElementById('log-inside').textContent = insideNow.length;
+    document.getElementById('log-in-today').textContent = inToday;
+    document.getElementById('log-out-today').textContent = outToday;
+    document.getElementById('log-total').textContent = events.length;
+
+    // Inside list
+    const insideListEl = document.getElementById('log-inside-list');
+    insideListEl.innerHTML = insideNow.length === 0
+      ? '<div style="color:var(--text-3);font-size:11px">No one inside yet today</div>'
+      : insideNow.map(e => `
+          <div class="presence-chip">
+            <span class="dot"></span>
+            <span>${e.personName}</span>
+            <span style="font-size:10px;color:var(--text-3)">${e.timestamp.slice(11,16)}</span>
+          </div>`).join('');
+
+    // Events table
+    const tbody = document.getElementById('events-tbody');
+    if (events.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" class="no-data">No events in this period</td></tr>';
+      return;
+    }
+    tbody.innerHTML = events.slice(0, 500).map(e => `
+      <tr>
+        <td class="text-muted" style="font-size:11px">${e.timestamp}</td>
+        <td><strong>${e.personName}</strong></td>
+        <td><span class="badge-${e.eventType}">${e.eventType}</span></td>
+        <td class="text-muted">${e.confidence ? (e.confidence * 100).toFixed(1) + '%' : '—'}</td>
+        <td class="text-muted">#${e.trackId}</td>
+      </tr>`).join('');
+  }
+
+  function buildDailySummary(events) {
+    const byPersonDate = {};
+    for (const e of events) {
+      const key = `${e.eventDate}||${e.personName}`;
+      if (!byPersonDate[key]) byPersonDate[key] = { date: e.eventDate, personName: e.personName, ins: [], outs: [] };
+      if (e.eventType === 'IN') byPersonDate[key].ins.push(e.timestamp);
+      else byPersonDate[key].outs.push(e.timestamp);
+    }
+    return Object.values(byPersonDate).map(r => ({
+      Date: r.date,
+      Name: r.personName,
+      'First IN': r.ins.sort()[0] || '',
+      'Last OUT': r.outs.sort().slice(-1)[0] || '',
+      'IN Count': r.ins.length,
+      'OUT Count': r.outs.length,
+    })).sort((a, b) => b.Date.localeCompare(a.Date) || a.Name.localeCompare(b.Name));
+  }
+
+  function init() {
+    document.getElementById('log-filter-days').onchange = refresh;
+    document.getElementById('export-btn').onclick = async () => {
+      const days = parseInt(document.getElementById('export-days').value);
+      const events = await DB.getEvents(days);
+      if (events.length === 0) { toast('No events to export.', 'warning'); return; }
+
+      const summary = buildDailySummary(events);
+      const rawRows = events.map(e => ({
+        Timestamp: e.timestamp,
+        Date: e.eventDate,
+        Name: e.personName,
+        'Event Type': e.eventType,
+        Confidence: e.confidence ? (e.confidence * 100).toFixed(1) + '%' : '',
+        'Track ID': e.trackId,
+      }));
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summary), 'Daily Summary');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rawRows), 'Raw Events');
+
+      const dateStr = new Date().toISOString().slice(0, 10);
+      XLSX.writeFile(wb, `gateai_attendance_${dateStr}.xlsx`);
+      toast('Excel report downloaded!', 'success');
+    };
+  }
+
+  return { init, refresh };
+})();
+
+/* ──────────────────────────────────────────────────────────────
+   SETTINGS PAGE
+────────────────────────────────────────────────────────────── */
+const SettingsPage = (() => {
+  function init() {
+    const thresholdRange = document.getElementById('rec-threshold');
+    const thresholdVal = document.getElementById('rec-threshold-val');
+    thresholdRange.oninput = e => {
+      const v = parseInt(e.target.value) / 100;
+      thresholdVal.textContent = v.toFixed(2);
+      CFG.recThreshold = v;
+      FaceEngine.rebuildMatcher();
+    };
+
+    const cooldownRange = document.getElementById('cooldown-range');
+    const cooldownVal = document.getElementById('cooldown-val');
+    cooldownRange.oninput = e => {
+      CFG.gateCooldown = parseInt(e.target.value);
+      cooldownVal.textContent = e.target.value + 's';
+    };
+
+    document.getElementById('det-input-size').onchange = e => {
+      CFG.detInputSize = parseInt(e.target.value);
+    };
+
+    document.getElementById('clear-events-data-btn').onclick = async () => {
+      if (!confirm('Delete all gate events?')) return;
+      await DB.clearEvents();
+      toast('All gate events deleted.', 'warning');
+    };
+
+    document.getElementById('clear-all-data-btn').onclick = async () => {
+      if (!confirm('⚠️ This will DELETE all persons AND all events. Continue?')) return;
+      await DB.clearPersons();
+      await DB.clearEvents();
+      await FaceEngine.rebuildMatcher();
+      updateRegCount();
+      toast('All data cleared.', 'warning');
+    };
+
+    document.getElementById('set-model-status').textContent =
+      FaceEngine.isLoaded() ? '✓ Loaded' : 'Not loaded';
+  }
+
+  return { init };
+})();
+
+/* ──────────────────────────────────────────────────────────────
+   NAVIGATION
+────────────────────────────────────────────────────────────── */
+function initNav() {
+  const tabs = document.querySelectorAll('.nav-tab');
+  const pages = document.querySelectorAll('.page');
+
+  tabs.forEach(tab => {
+    tab.onclick = () => {
+      const target = tab.dataset.page;
+      tabs.forEach(t => t.classList.remove('active'));
+      pages.forEach(p => p.classList.remove('active'));
+      tab.classList.add('active');
+      document.getElementById(`page-${target}`).classList.add('active');
+
+      // Page-specific refresh
+      if (target === 'database') DatabasePage.refresh();
+      if (target === 'logs') LogsPage.refresh();
+    };
+  });
+}
+
+/* ──────────────────────────────────────────────────────────────
+   LOADING SEQUENCE
+────────────────────────────────────────────────────────────── */
+async function boot() {
+  const fillEl = document.getElementById('ld-fill');
+  const msgEl = document.getElementById('ld-msg');
+  const stepsEl = document.getElementById('ld-steps');
+
+  function setProgress(pct, msg) {
+    fillEl.style.width = pct + '%';
+    msgEl.textContent = msg;
+  }
+
+  function addStep(label, state = 'active') {
+    const el = document.createElement('div');
+    el.className = `progress-step ${state}`;
+    el.id = `step-${label.replace(/\s+/g,'-')}`;
+    el.innerHTML = `<div class="ps-dot"></div><span>${label}</span>`;
+    stepsEl.appendChild(el);
+    return el;
+  }
+
+  function doneStep(el) {
+    el.classList.remove('active');
+    el.classList.add('done');
+  }
+
+  setProgress(5, 'Opening database…');
+  const s1 = addStep('Opening IndexedDB');
+  try {
+    await DB.open();
+    doneStep(s1);
+  } catch(e) {
+    msgEl.textContent = 'Database error: ' + e.message;
+    return;
+  }
+
+  setProgress(15, 'Loading face detection model…');
+  const s2 = addStep('Tiny Face Detector');
+  const s3 = addStep('Landmark Network');
+  const s4 = addStep('Recognition Network');
+  const steps = { 'Tiny Face Detector': s2, 'Landmark Net (68pt tiny)': s3, 'Face Recognition Net': s4 };
+
+  try {
+    await FaceEngine.loadModels((name, pct) => {
+      const step = steps[name];
+      if (step) {
+        // Mark previous steps done
+        if (name === 'Landmark Net (68pt tiny)') doneStep(s2);
+        if (name === 'Face Recognition Net') doneStep(s3);
+        step.classList.add('active');
+      }
+      setProgress(15 + pct * 0.75, `Loading: ${name}…`);
+    });
+    doneStep(s4);
+  } catch(e) {
+    msgEl.textContent = 'Model load failed: ' + e.message;
+    return;
+  }
+
+  setProgress(93, 'Building face matcher…');
+  const s5 = addStep('Building face matcher');
+  await FaceEngine.rebuildMatcher();
+  doneStep(s5);
+
+  setProgress(100, 'Ready!');
+
+  await new Promise(r => setTimeout(r, 600));
+
+  // Show app
+  const loading = document.getElementById('loading');
+  loading.classList.add('hidden');
+  setTimeout(() => loading.style.display = 'none', 500);
+  document.getElementById('app').style.display = 'flex';
+
+  // Init all pages
+  initNav();
+  GatePage.init();
+  RegisterPage.init();
+  DatabasePage.init();
+  LogsPage.init();
+  SettingsPage.init();
+  updateRegCount();
+  setEngineStatus('ready');
+
+  document.getElementById('set-model-status').textContent = '✓ Loaded';
+}
+
+/* Handle camera list for source selector */
+async function populateCameraList() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter(d => d.kind === 'videoinput');
+    const sel = document.getElementById('cam-source-sel');
+    sel.innerHTML = cams.length === 0
+      ? '<option value="0">Default Camera</option>'
+      : cams.map((c, i) => `<option value="${c.deviceId || i}">${c.label || `Camera ${i}`}</option>`).join('');
+  } catch (e) { /* ignore */ }
+}
+
+navigator.mediaDevices?.addEventListener('devicechange', populateCameraList);
+
+// Boot the app
+document.addEventListener('DOMContentLoaded', async () => {
+  await populateCameraList();
+  boot().catch(e => {
+    document.getElementById('ld-msg').textContent = 'Fatal error: ' + e.message;
+    console.error(e);
+  });
+});
+</script>
+</body>
+</html>
